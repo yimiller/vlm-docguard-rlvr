@@ -24,7 +24,7 @@ fi
 SFT_CKPT="${SFT_CKPT:-Qwen/Qwen2.5-VL-7B-Instruct}"
 
 GRPO_TRAIN="${GRPO_TRAIN:-data/processed/grpo_train.jsonl}"
-GRPO_VAL="${GRPO_VAL:-data/processed/grpo_val.jsonl#16}"
+GRPO_VAL="${GRPO_VAL:-data/processed/grpo_val.jsonl}"
 EVAL_BATCH="${EVAL_BATCH:-}"   # defaults to G (global eval batch must be divisible by num_generations_eval)
 ABLATION="${ABLATION:-full_4d}"
 RUN_TAG="${RUN_TAG:-}"
