@@ -23,6 +23,9 @@ if [[ -z "${SFT_CKPT:-}" ]]; then
 fi
 SFT_CKPT="${SFT_CKPT:-Qwen/Qwen2.5-VL-7B-Instruct}"
 
+GRPO_TRAIN="${GRPO_TRAIN:-data/processed/grpo_train.jsonl}"
+GRPO_VAL="${GRPO_VAL:-data/processed/grpo_val.jsonl#16}"
+EVAL_BATCH="${EVAL_BATCH:-}"   # defaults to G (global eval batch must be divisible by num_generations_eval)
 ABLATION="${ABLATION:-full_4d}"
 RUN_TAG="${RUN_TAG:-}"
 TUNER="${TUNER:-full}"
@@ -91,8 +94,12 @@ if [[ -n "${RUN_TAG}" ]]; then
 fi
 OUT_DIR="${OUT_ROOT}/grpo_${SUFFIX}"
 EXTRA_ARGS=()
+EVAL_BATCH="${EVAL_BATCH:-${G}}"
+VAL_ARGS=(--val_dataset "${GRPO_VAL}")
 if [[ "${SMOKE_TEST}" == "1" ]]; then
-  EXTRA_ARGS+=(--max_steps 5 --save_steps 5 --eval_steps 5)
+  # Skip validation during smoke test so 5 steps stay fast and deterministic.
+  EXTRA_ARGS+=(--max_steps 5 --save_steps 5)
+  VAL_ARGS=()
   OUT_DIR="${OUT_ROOT}/smoke_grpo_${SUFFIX}"
 elif [[ -f "${OUT_DIR}/.done" ]]; then
   echo "[Skip] ${OUT_DIR} already finished (.done marker exists)."
@@ -110,8 +117,8 @@ swift rlhf \
   --external_plugins "${PROJECT_ROOT}/src/docguard/swift_plugin.py" \
   --reward_funcs docguard_format docguard_field_f1 docguard_bbox_iou docguard_length_reg \
   --reward_weights "${REWARD_WEIGHTS[@]}" \
-  --dataset data/processed/grpo_train.jsonl \
-  --val_dataset data/processed/grpo_val.jsonl \
+  --dataset "${GRPO_TRAIN}" \
+  "${VAL_ARGS[@]}" \
   "${TUNER_ARGS[@]}" \
   --freeze_vit true \
   --freeze_aligner false \
@@ -124,6 +131,7 @@ swift rlhf \
   --max_grad_norm 0.5 \
   --num_train_epochs "${EPOCHS}" \
   --per_device_train_batch_size "${BATCH}" \
+  --per_device_eval_batch_size "${EVAL_BATCH}" \
   --gradient_accumulation_steps "${GRAD_ACC}" \
   --learning_rate "${LR}" \
   --warmup_ratio 0.03 \
