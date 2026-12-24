@@ -4,40 +4,61 @@
 
 ---
 
-## 0. 开跑前：先花 5 分钟清理你现有的 GitHub 主页
+## 0. 先看全局：三个魔搭免费实例的「零浪费调度图」
 
-登录 GitHub 网页端（`github.com/yimiller`），在 **Settings -> Danger Zone -> Change repository visibility -> Make private** 中，将以下拉低资深算法人设的入门/无关仓库**设为 Private（隐藏）**：
-- `sft-demo` / `dpo-demo` / `grpo-demo`（0.5B 入门 Notebook，务必隐藏！）
-- `Python` / `transformers`（没有任何个人 PR 提交的空 Fork，隐藏或删除）
-- `hello` / `fun-skills`（可保留或精简，置顶 Pinned 只留本旗舰项目 `vlm-docguard-rlvr` 和你最硬的 1~2 个工程仓库）
-
-然后在 GitHub 新建公开仓库 `vlm-docguard-rlvr`，在本地 `D:\software\opencode\ccf\i\vlm-docguard-rlvr` 执行：
-```powershell
-git init
-git add .
-git commit -m "feat: initial release of VLM-DocGuard-RLVR multimodal post-training suite"
-git branch -M main
-git remote add origin https://github.com/yimiller/vlm-docguard-rlvr.git
-git push -u origin main
+```text
+[本地 / 魔搭 CPU 8C32G]                 [魔搭 AMD 192G (ROCm 7.2)]              [魔搭 NVIDIA 24G (CUDA)]
+长期有效，0 GPU 消耗                    96h53m（只做重训练，目标 20~30h）         26h22m（只做评测+压测，目标 3~5h）
+     │                                        │                                        │
+     ├─ 跑 10 项本地单测                      ├─ 00_env_check.sh 自检                ├─ 评测全部 checkpoint
+     ├─ 生成 SFT/DPO/GRPO/Test 全量数据       ├─ SMOKE_TEST=1 跑 5 步冒烟             ├─ 导出 AWQ-INT4 量化模型
+     └─ 数据落盘 /mnt/workspace ─────────────►├─ Exp 1a/1b: LoRA & Full-SFT           ├─ vLLM 并发 QPS/TTFT 压测
+                                              ├─ Exp 2: Full-DPO                      ├─ 画消融/帕累托图 + LaTeX 表
+                                              └─ Exp 3a/3b: GRPO 消融 + 4D-RLVR主实验 └─ 结果写回 GitHub README
+                                                   │
+                                                   └─ 每训完一个 → push_to_modelscope.py 备份到你的 fanyib 主页
 ```
+
+> **铁律**：所有云上操作顺序固定为 **先自检 → 再冒烟 5 步 → 再 tmux 挂机正式跑 → 跑完立刻 push 备份并关实例**。
 
 ---
 
-## 1. 阶段一：启动魔搭「CPU 环境（8核 32GB，长期有效）」—— 构造全量数据
+## 0.1 魔搭实例通用开局（每次切实例都先做这 4 步）
+
+```bash
+cd /mnt/workspace
+# 1) 首次拉取仓库（如果 GitHub 直连慢，可换 ghfast.top 镜像）
+git clone https://github.com/yimiller/vlm-docguard-rlvr.git || \
+  git clone https://ghfast.top/https://github.com/yimiller/vlm-docguard-rlvr.git
+cd vlm-docguard-rlvr
+
+# 2) 一键环境自检（查看 GPU 型号/显存/盘容量/PyTorch 加速是否正常）
+bash scripts/00_env_check.sh | tee env_check_$(date +%m%d_%H%M).log
+
+# 3) 安装项目（魔搭镜像的 numpy/Pillow/matplotlib 通常已预装）
+pip install -e . --quiet
+
+# 4) 若 GitHub 已有更新，同步代码（不动数据和 outputs）
+git pull --ff-only origin main
+```
+
+> ⚠️ **验证持久盘是否跨实例共享**：第一次在 CPU 实例执行 `echo ok > /mnt/workspace/persist_test.txt`，切到 AMD 实例后 `cat /mnt/workspace/persist_test.txt`。如果能看到 `ok`，说明数据无需重传；如果看不到，就把 `data/processed/` 打包上传到魔搭数据集仓库，再在 GPU 实例 `modelscope download` 拉回。
+
+---
+
+## 1. 阶段一：魔搭「CPU 环境（8核 32GB，长期有效）」—— 构造全量数据（0 GPU 消耗）
 
 > **消耗 GPU 额度：0 分钟**
 
-1. 启动你的 **CPU 免费实例**，打开 Terminal，进入持久化目录 `/mnt/workspace`：
-   ```bash
-   cd /mnt/workspace
-   git clone https://github.com/yimiller/vlm-docguard-rlvr.git
-   cd vlm-docguard-rlvr
-   ```
+1. 启动你的 **CPU 免费实例**，打开 Terminal，进入持久化目录 `/mnt/workspace`，先按第 `0.1` 节完成仓库拉取与 `00_env_check.sh`。
 2. 一键跑完单元测试 + 构建全量数据集（含自动拉取 `CORD-v2` 真实小票并注入水印/篡改证据框 + 多场景 ID/OOD 测试集）：
    ```bash
+   cd /mnt/workspace/vlm-docguard-rlvr
    bash scripts/01_prepare_data_cpu.sh
    ```
-3. 确认 `/mnt/workspace/vlm-docguard-rlvr/data/processed/` 下生成了 `sft_train.jsonl`、`dpo_train.jsonl`、`grpo_train.jsonl`、`test_eval.jsonl` 以及 `images/` 图片目录（因为魔搭的 `/mnt/workspace` 在切换 CPU / AMD GPU / NVIDIA GPU 实例时是**同一个挂载云盘**，切实例后数据直接就在，不用重复下载！）。
+   魔搭实例默认有学术加速和国内 PyPI 镜像；如果 `pip install -e .` 慢，先执行 `pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple`。
+3. 确认 `/mnt/workspace/vlm-docguard-rlvr/data/processed/` 下生成了 `sft_train.jsonl`、`dpo_train.jsonl`、`grpo_train.jsonl`、`test_eval.jsonl` 以及 `images/` 图片目录。
+   然后在 CPU 实例建一个标记文件验证跨实例共享：`echo ok > /mnt/workspace/persist_test.txt`，切到 AMD 实例后 `cat /mnt/workspace/persist_test.txt` 能读到 `ok` 即证明 `/mnt/workspace` 跨实例共享，数据无需重传。
 4. 关闭 CPU 实例。
 
 ---
@@ -46,13 +67,16 @@ git push -u origin main
 
 > **预计消耗额度：约 20 ~ 32 小时（你剩余 96 小时 53 分，极其充裕）**
 
-1. 启动 **AMD GPU 192G 实例**，打开 Terminal：
+1. 启动 **AMD GPU 192G 实例**，先 `bash scripts/00_env_check.sh` 确认 PyTorch 调用 HIP 成功、显存识别约 192GB、`/mnt/workspace/persist_test.txt` 存在。
+   然后安装依赖并登录 SwanLab 记录真实曲线：
    ```bash
    cd /mnt/workspace/vlm-docguard-rlvr
    pip install -e .
-   pip install swanlab -U
+   pip install "ms-swift>=3.3.0" swanlab -U
+   # 魔搭学术加速会自动从 ModelScope 拉取 Qwen/Qwen2.5-VL-7B-Instruct (~16GB)
    swanlab login   # 填入你的 SwanLab API Key，保留公开训练曲线链接贴到简历/README！
    ```
+   > 若 `ms-swift` 安装时遇到依赖冲突，优先用魔搭官方镜像自带的 torch/transformers，并加 `--no-deps` 只补装 `ms-swift` 本体，再按报错补缺失的纯 Python 依赖。
 2. **先跑 3 分钟冒烟测试（5 个 step）**，确认 ROCm `sdpa` 注意力、192G 显存占用与 4D Reward 插件完全正常：
    ```bash
    SMOKE_TEST=1 MODE=full bash scripts/02_train_sft_rocm192g.sh
