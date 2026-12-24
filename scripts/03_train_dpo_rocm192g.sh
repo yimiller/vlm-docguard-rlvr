@@ -33,6 +33,8 @@ BATCH="${BATCH:-4}"
 GRAD_ACC="${GRAD_ACC:-8}"
 LR="${LR:-5e-7}"
 BETA="${BETA:-0.1}"
+GRAD_CKPT="${GRAD_CKPT:-true}"
+DL_WORKERS="${DL_WORKERS:-8}"
 OUT_ROOT="${OUT_ROOT:-outputs}"
 
 SUFFIX="${TUNER}"
@@ -84,8 +86,8 @@ swift rlhf \
   --gradient_accumulation_steps "${GRAD_ACC}" \
   --learning_rate "${LR}" \
   --warmup_ratio 0.05 \
-  --gradient_checkpointing true \
-  --dataloader_num_workers 4 \
+  --gradient_checkpointing "${GRAD_CKPT}" \
+  --dataloader_num_workers "${DL_WORKERS}" \
   --logging_steps 5 \
   --eval_steps 50 \
   --save_steps 50 \

@@ -36,6 +36,8 @@ GRAD_ACC="${GRAD_ACC:-4}"
 LR="${LR:-1e-6}"
 KL_BETA="${KL_BETA:-0.005}"
 TEMPERATURE="${TEMPERATURE:-0.9}"
+GRAD_CKPT="${GRAD_CKPT:-true}"
+DL_WORKERS="${DL_WORKERS:-8}"
 OUT_ROOT="${OUT_ROOT:-outputs}"
 
 case "${ABLATION}" in
@@ -125,8 +127,8 @@ swift rlhf \
   --gradient_accumulation_steps "${GRAD_ACC}" \
   --learning_rate "${LR}" \
   --warmup_ratio 0.03 \
-  --gradient_checkpointing true \
-  --dataloader_num_workers 4 \
+  --gradient_checkpointing "${GRAD_CKPT}" \
+  --dataloader_num_workers "${DL_WORKERS}" \
   --log_completions true \
   --logging_steps 1 \
   --eval_steps 50 \

@@ -25,6 +25,8 @@ SEED="${SEED:-42}"
 EPOCHS="${EPOCHS:-2}"
 BATCH="${BATCH:-8}"
 GRAD_ACC="${GRAD_ACC:-4}"
+GRAD_CKPT="${GRAD_CKPT:-true}"
+DL_WORKERS="${DL_WORKERS:-8}"
 OUT_ROOT="${OUT_ROOT:-outputs}"
 
 export USE_SWIFT_V5=0
@@ -80,8 +82,8 @@ swift sft \
   --warmup_ratio 0.05 \
   --per_device_train_batch_size "${BATCH}" \
   --gradient_accumulation_steps "${GRAD_ACC}" \
-  --gradient_checkpointing true \
-  --dataloader_num_workers 4 \
+  --gradient_checkpointing "${GRAD_CKPT}" \
+  --dataloader_num_workers "${DL_WORKERS}" \
   --logging_steps 5 \
   --eval_steps 100 \
   --save_steps 100 \
