@@ -56,17 +56,18 @@ esac
 
 # Auto-detect whether ROCm vLLM is installed; fallback cleanly to PyTorch SDPA generation
 USE_VLLM="${USE_VLLM:-auto}"
+VLLM_GPU_MEM_UTIL="${VLLM_GPU_MEM_UTIL:-0.25}"   # 0.25 * 192G = 48G rollout engine; safer alongside Full-GRPO states
 VLLM_ARGS=()
 if [[ "${USE_VLLM}" == "auto" ]]; then
   if python -c "import vllm" >/dev/null 2>&1; then
-    echo "[DocGuard GRPO] Detected vLLM in ROCm environment -> enabling colocate rollout."
-    VLLM_ARGS=(--use_vllm true --vllm_mode colocate --vllm_gpu_memory_utilization 0.35)
+    echo "[DocGuard GRPO] Detected vLLM in ROCm environment -> enabling colocate rollout (mem_util=${VLLM_GPU_MEM_UTIL})."
+    VLLM_ARGS=(--use_vllm true --vllm_mode colocate --vllm_gpu_memory_utilization "${VLLM_GPU_MEM_UTIL}")
   else
     echo "[DocGuard GRPO] vLLM not installed -> using MI300X 192G native PyTorch SDPA batched generation."
     VLLM_ARGS=(--use_vllm false)
   fi
 elif [[ "${USE_VLLM}" == "true" ]]; then
-  VLLM_ARGS=(--use_vllm true --vllm_mode colocate --vllm_gpu_memory_utilization 0.35)
+  VLLM_ARGS=(--use_vllm true --vllm_mode colocate --vllm_gpu_memory_utilization "${VLLM_GPU_MEM_UTIL}")
 else
   VLLM_ARGS=(--use_vllm false)
 fi
