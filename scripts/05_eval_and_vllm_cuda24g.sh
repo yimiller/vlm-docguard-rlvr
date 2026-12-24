@@ -48,11 +48,17 @@ run_eval_for_ckpt() {
 
 # 1. Evaluate all checkpoints present
 run_eval_for_ckpt "Qwen2.5-VL-7B (Base)" "Qwen/Qwen2.5-VL-7B-Instruct" "base"
-[[ -n "${CKPT_LORA_SFT:-}" ]] && run_eval_for_ckpt "LoRA-SFT" "${CKPT_LORA_SFT}" "lora_sft"
-[[ -n "${CKPT_FULL_SFT:-}" ]] && run_eval_for_ckpt "Full-SFT" "${CKPT_FULL_SFT}" "full_sft"
-[[ -n "${CKPT_FULL_DPO:-}" ]] && run_eval_for_ckpt "Full-DPO" "${CKPT_FULL_DPO}" "full_dpo"
-[[ -n "${CKPT_GRPO_NOGIOU:-}" ]] && run_eval_for_ckpt "GRPO (w/o GIoU)" "${CKPT_GRPO_NOGIOU}" "grpo_nogiou"
-[[ -n "${CKPT_FULL_GRPO:-}" ]] && run_eval_for_ckpt "Full-GRPO (4D RLVR)" "${CKPT_FULL_GRPO}" "full_grpo"
+[[ -n "${CKPT_LORA_SFT:-}" ]] && run_eval_for_ckpt "LoRA-SFT (7B)" "${CKPT_LORA_SFT}" "lora_sft"
+[[ -n "${CKPT_FULL_SFT:-}" ]] && run_eval_for_ckpt "Full-SFT (7B)" "${CKPT_FULL_SFT}" "full_sft"
+[[ -n "${CKPT_FULL_DPO:-}" ]] && run_eval_for_ckpt "Full-DPO HardNeg (7B)" "${CKPT_FULL_DPO}" "full_dpo"
+[[ -n "${CKPT_DPO_RANDOM:-}" ]] && run_eval_for_ckpt "Full-DPO RandomNeg (7B)" "${CKPT_DPO_RANDOM}" "dpo_random"
+[[ -n "${CKPT_GRPO_NOGIOU:-}" ]] && run_eval_for_ckpt "GRPO w/o GIoU (7B)" "${CKPT_GRPO_NOGIOU}" "grpo_nogiou"
+[[ -n "${CKPT_GRPO_NOLENGTH:-}" ]] && run_eval_for_ckpt "GRPO w/o LengthReg (7B)" "${CKPT_GRPO_NOLENGTH}" "grpo_nolength"
+[[ -n "${CKPT_FULL_GRPO:-}" ]] && run_eval_for_ckpt "Full-GRPO 4D-RLVR (7B)" "${CKPT_FULL_GRPO}" "full_grpo"
+[[ -n "${CKPT_GRPO_G16:-}" ]] && run_eval_for_ckpt "Full-GRPO G=16 (7B)" "${CKPT_GRPO_G16}" "grpo_g16"
+[[ -n "${CKPT_GRPO_SEED123:-}" ]] && run_eval_for_ckpt "Full-GRPO Seed123 (7B)" "${CKPT_GRPO_SEED123}" "grpo_seed123"
+[[ -n "${CKPT_3B_GRPO:-}" ]] && run_eval_for_ckpt "Full-GRPO 4D-RLVR (3B)" "${CKPT_3B_GRPO}" "grpo_3b"
+[[ -n "${CKPT_32B_GRPO:-}" ]] && run_eval_for_ckpt "LoRA-GRPO 4D-RLVR (32B)" "${CKPT_32B_GRPO}" "grpo_32b"
 
 # 2. Optional AWQ-INT4 Quantization on 24G NVIDIA GPU for High-QPS Production Serving
 if [[ -n "${CKPT_FULL_GRPO:-}" && "${RUN_AWQ_EXPORT:-0}" == "1" ]]; then

@@ -38,7 +38,7 @@ def to_sft_record(sample: DocSample) -> Dict[str, Any]:
     }
 
 
-def to_dpo_record(sample: DocSample) -> Dict[str, Any]:
+def to_dpo_record(sample: DocSample, rejected_override: str | None = None) -> Dict[str, Any]:
     """ms-swift standard multimodal DPO JSONL schema (`messages` chosen + `rejected_response`)."""
     return {
         "messages": [
@@ -46,7 +46,7 @@ def to_dpo_record(sample: DocSample) -> Dict[str, Any]:
             {"role": "user", "content": build_user_prompt()},
             {"role": "assistant", "content": sample.to_gold_assistant_text()},
         ],
-        "rejected_response": sample.hard_negative_response,
+        "rejected_response": rejected_override if rejected_override is not None else sample.hard_negative_response,
         "images": [sample.image_path],
     }
 
@@ -113,10 +113,26 @@ def build_all_splits(
         sft_samples.extend(rem[:half])
         grpo_samples.extend(rem[half:])
 
+    # Random-negative DPO ablation: rotate `rejected_response` across unrelated samples so the
+    # model sees off-topic/naive negatives instead of targeted spatial hard negatives.
+    n_dpo = len(dpo_samples)
+    if n_dpo > 1:
+        offset = min(7, n_dpo - 1)
+        random_neg_records = (
+            to_dpo_record(
+                dpo_samples[i],
+                rejected_override=dpo_samples[(i + offset) % n_dpo].hard_negative_response,
+            )
+            for i in range(n_dpo)
+        )
+    else:
+        random_neg_records = (to_dpo_record(s) for s in dpo_samples)
+
     stats = {
         "sft_train": _write_jsonl(output_dir / "sft_train.jsonl", (to_sft_record(s) for s in sft_samples)),
         "sft_val": _write_jsonl(output_dir / "sft_val.jsonl", (to_sft_record(s) for s in val_samples)),
         "dpo_train": _write_jsonl(output_dir / "dpo_train.jsonl", (to_dpo_record(s) for s in dpo_samples)),
+        "dpo_random_train": _write_jsonl(output_dir / "dpo_train_random.jsonl", random_neg_records),
         "dpo_val": _write_jsonl(output_dir / "dpo_val.jsonl", (to_dpo_record(s) for s in val_samples[:100])),
         "grpo_train": _write_jsonl(output_dir / "grpo_train.jsonl", (to_grpo_record(s) for s in grpo_samples)),
         "grpo_val": _write_jsonl(output_dir / "grpo_val.jsonl", (to_grpo_record(s) for s in val_samples[:100])),

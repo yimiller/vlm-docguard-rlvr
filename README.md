@@ -101,11 +101,14 @@ vlm-docguard-rlvr/
 │       ├── benchmark_vllm.py      # Async streaming vLLM QPS, P50/P95 TTFT & TPOT latency benchmark
 │       └── plot_pareto.py         # Publication-grade 2-panel ablation/Pareto plots & LaTeX booktabs exporter
 ├── scripts/
+│   ├── 00_env_check.sh            # [Any] GPU / PyTorch / /mnt/workspace preflight self-check
 │   ├── 01_prepare_data_cpu.sh     # [CPU] Unit tests + dataset construction (CORD-v2 + procedural ID/OOD)
-│   ├── 02_train_sft_rocm192g.sh   # [MI300X 192G ROCm] Exp 1a (LoRA-SFT) & Exp 1b (7B Full-SFT, SDPA)
-│   ├── 03_train_dpo_rocm192g.sh   # [MI300X 192G ROCm] Exp 2 (7B Full-Parameter Offline DPO)
-│   ├── 04_train_grpo_rocm192g.sh  # [MI300X 192G ROCm] Exp 3 (7B Full-GRPO 4D-RLVR + reward ablations)
-│   ├── 05_eval_and_vllm_cuda24g.sh# [NVIDIA 24G CUDA] Test evaluation + AWQ-INT4 export + Pareto plotting
+│   ├── 02_train_sft_rocm192g.sh   # [MI300X 192G ROCm] LoRA/Full-SFT (multi-size/tag/seed capable, SDPA)
+│   ├── 03_train_dpo_rocm192g.sh   # [MI300X 192G ROCm] Full/LoRA Offline DPO (hard vs. random negatives)
+│   ├── 04_train_grpo_rocm192g.sh  # [MI300X 192G ROCm] GRPO 4D-RLVR + reward ablations + G/seed sweeps
+│   ├── 05_eval_and_vllm_cuda24g.sh# [NVIDIA 24G CUDA] All-checkpoint eval + AWQ-INT4 + Pareto plots
+│   ├── 06_run_rocm_gpu_queue.sh   # [MI300X 192G] Tiered experiment queue (skip-done + auto-backup/cleanup)
+│   ├── 07_run_cuda24g_queue.sh    # [NVIDIA 24G] Auto-discover eval + vLLM concurrency sweep (1~32)
 │   └── push_to_modelscope.py      # Intranet checkpoint uploader to ModelScope Hub with disk cleanup
 ├── docs/
 │   ├── MODEL_SCOPE_RUNBOOK.md     # Step-by-step heterogeneous training & CUDA serving runbook
@@ -130,57 +133,60 @@ bash scripts/01_prepare_data_cpu.sh
 ### 4.2 Full-Parameter Post-Training (`Qwen2.5-VL-7B-Instruct` on 192GB HBM3 / Multi-GPU)
 
 ```bash
-# 1. Smoke test (5 steps, < 3 minutes) to verify VRAM & SDPA kernels
+# 0. Smoke test (5 steps, < 3 minutes) to verify VRAM & SDPA kernels
 SMOKE_TEST=1 MODE=full bash scripts/02_train_sft_rocm192g.sh
+SMOKE_TEST=1 ABLATION=full_4d bash scripts/04_train_grpo_rocm192g.sh
 
-# 2. Exp 1a & 1b: LoRA-SFT vs. Full-Parameter SFT cold-start
-MODE=lora bash scripts/02_train_sft_rocm192g.sh
+# 1. Recommended: tiered queue saturating ModelScope 192G quota (skip-done + auto-backup)
+TIER=1 bash scripts/06_run_rocm_gpu_queue.sh   # core 6 runs (~22h)
+TIER=2 bash scripts/06_run_rocm_gpu_queue.sh   # DPO random-neg + G=16 + seed repeat (~21h)
+TIER=3 bash scripts/06_run_rocm_gpu_queue.sh   # 3B routing tier (~4h); ENABLE_32B=1 adds 32B LoRA (~20h)
+
+# 2. Or run single stages manually with custom tags/seeds
+MODE=lora RUN_TAG=7b bash scripts/02_train_sft_rocm192g.sh
 MODE=full bash scripts/02_train_sft_rocm192g.sh
-
-# 3. Exp 2: Full-Parameter Offline DPO on spatial/risk hard negatives
-bash scripts/03_train_dpo_rocm192g.sh
-
-# 4. Exp 3: Full-Parameter Online GRPO (4D-RLVR) + Reward Ablations
-ABLATION=full_4d   bash scripts/04_train_grpo_rocm192g.sh
-ABLATION=no_giou   bash scripts/04_train_grpo_rocm192g.sh
-ABLATION=no_length bash scripts/04_train_grpo_rocm192g.sh
+SFT_CKPT="$(ls -td outputs/sft_full/v*/checkpoint-* | head -n 1)" RUN_TAG=hard bash scripts/03_train_dpo_rocm192g.sh
+SFT_CKPT="$(ls -td outputs/sft_full/v*/checkpoint-* | head -n 1)" ABLATION=full_4d bash scripts/04_train_grpo_rocm192g.sh
 ```
 
 ### 4.3 Evaluation, Bad-Case Autopsy & `vLLM` Latency Benchmark (NVIDIA CUDA 24G)
 
 ```bash
-# Run deterministic evaluation across all checkpoints + generate assets/ablation_results.png & LaTeX table
-CKPT_LORA_SFT=outputs/sft_lora_merged \
-CKPT_FULL_SFT=outputs/sft_full/v0-latest \
-CKPT_FULL_DPO=outputs/dpo_full/v0-latest \
-CKPT_GRPO_NOGIOU=outputs/grpo_no_giou/v0-latest \
-CKPT_FULL_GRPO=outputs/grpo_full_4d/v0-latest \
-RUN_AWQ_EXPORT=1 \
-bash scripts/05_eval_and_vllm_cuda24g.sh
+# Recommended: auto-discover all checkpoints -> eval -> AWQ-INT4 -> vLLM concurrency 1/4/8/16/32 sweep
+bash scripts/07_run_cuda24g_queue.sh
 
-# Measure concurrent streaming QPS, P50/P95 TTFT (ms), and TPOT (ms) against vllm serve
+# Optional: also benchmark BF16 serving baseline
+RUN_BF16_SWEEP=1 bash scripts/07_run_cuda24g_queue.sh
+
+# Or evaluate a single checkpoint manually
 python -m docguard.eval.benchmark_vllm \
   --base-url http://127.0.0.1:8000/v1 \
-  --model docguard-7b \
+  --model docguard-7b-awq \
   --dataset data/processed/test_eval.jsonl \
   --concurrency 8
 ```
 
 ---
 
-## 5. Experiment Matrix
+## 5. Experiment Matrix (Tiered Queue to Saturate 96h ROCm + 26h CUDA Quota)
 
-> *Run `scripts/05_eval_and_vllm_cuda24g.sh` to auto-populate `outputs/results_table.md` and `assets/ablation_results.png` from real checkpoint evaluations.*
+> Run `TIER=1 bash scripts/06_run_rocm_gpu_queue.sh` -> `TIER=2` -> `TIER=3` on the 192G AMD instance, then `bash scripts/07_run_cuda24g_queue.sh` on the NVIDIA 24G instance. Each queue skips finished runs (`.done` marker), logs wall time, and optionally pushes checkpoints to ModelScope Hub before freeing disk.
 
-| Exp ID | Paradigm | Tuner | Reward / Alignment Signal | Target Hypothesis Verified |
-| :--- | :--- | :--- | :--- | :--- |
-| **Exp 0** | `Qwen2.5-VL-7B-Instruct` | Zero-Shot | — | Baseline schema compliance, OCR extraction & ungrounded bbox rate |
-| **Exp 1a** | LoRA-SFT ($r=32$) | LoRA + Merger | Supervised `<think>` + JSON | Low-rank adaptation ceiling on fine-grained OCR & `[0,1000]` grounding |
-| **Exp 1b** | Full-SFT | Full LLM + Merger | Supervised `<think>` + JSON | Capacity gain of full-parameter cross-modal alignment vs. LoRA |
-| **Exp 2** | Full-DPO ($\beta=0.1$) | Full LLM + Merger | Offline Hard-Negative Pairs | Offline preference ceiling & OOD layout generalization gap |
-| **Exp 3a** | GRPO w/o GIoU | Full LLM + Merger | Format + Field-F1 + Length | Impact of removing spatial grounding supervision on risk hallucination |
-| **Exp 3b** | **Full-GRPO (4D-RLVR)** | Full LLM + Merger | **Format + Field-F1 + Smooth-GIoU + Length** | **Pareto-optimal risk F1, IoU@0.5 recall & lowest hallucination rate** |
-| **Exp 4** | **Full-GRPO (AWQ-INT4)** | 4-bit Serving | `vLLM` CUDA 24G Deployment | Throughput (QPS) & TTFT latency gain vs. BF16 accuracy retention |
+| Tier | Exp ID | Paradigm / Model | Key Variable | Est. ROCm Time | Target Hypothesis Verified |
+| :---: | :--- | :--- | :--- | :---: | :--- |
+| 0 | **Exp 0** | `Qwen2.5-VL-7B-Instruct` | Zero-Shot Baseline | — | Baseline schema compliance, OCR extraction & ungrounded bbox rate |
+| 1 | **Exp 1a** | LoRA-SFT (7B, r=32) | Parameter-Efficient | ~1.5h | Low-rank ceiling on fine-grained OCR & [0,1000] grounding |
+| 1 | **Exp 1b** | Full-SFT (7B) | Full LLM + Merger | ~3h | Capacity gain of full-parameter cross-modal alignment vs. LoRA |
+| 1 | **Exp 2a** | Full-DPO (7B, hard-neg) | beta=0.1, targeted failures | ~2.5h | Offline preference ceiling against spatial-shift & false-positive negatives |
+| 1 | **Exp 3a** | GRPO w/o Smooth-GIoU (7B) | Ablate R_iou | ~6h | Removing spatial grounding reward increases ungrounded hallucination |
+| 1 | **Exp 3b** | GRPO w/o Length-Reg (7B) | Ablate R_len | ~6h | Removing length/repetition reg leads to thinking collapse or loop inflation |
+| 1 | **Exp 3c** | **Full-GRPO 4D-RLVR (7B)** | G=8, all 4 rewards | ~6.5h | Pareto-optimal risk F1, IoU@0.5 recall & lowest hallucination rate |
+| 2 | **Exp 2b** | Full-DPO random-neg (7B) | Random negatives | ~2.5h | Proves structured hard-negative construction beats naive random pairs |
+| 2 | **Exp 3d** | Full-GRPO 4D-RLVR (7B) | G=16 rollout scaling | ~12h | Group-size scaling effect on intra-group variance & convergence |
+| 2 | **Exp 3e** | Full-GRPO 4D-RLVR (7B) | seed=123 repeat | ~6.5h | Multi-seed stability / error-bar rigor |
+| 3 | **Exp 1c/3f** | Full-SFT + Full-GRPO (3B) | Small model tier | ~4h | High-throughput 3B triage vs. 7B escalation routing Pareto |
+| 3 | **Exp 1d/3g** | LoRA-SFT + LoRA-GRPO (32B, opt.) | Capacity ceiling | ~20h | Scaling curve 3B -> 7B -> 32B under equivalent reward design |
+| 3 | **Exp 4** | Full-GRPO AWQ-INT4 + `vLLM` | Serving C=1/4/8/16/32 | CUDA ~3h | Throughput (QPS), P50/P95 TTFT & TPOT vs. BF16 accuracy retention |
 
 ---
 

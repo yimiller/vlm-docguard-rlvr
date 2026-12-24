@@ -1,25 +1,21 @@
-# 魔搭免费实例（0元成本）全流程实操手册 (`MODEL_SCOPE_RUNBOOK.md`)
+# 魔搭免费实例（0元成本）榨干 GPU 全流程实操手册 (`MODEL_SCOPE_RUNBOOK.md`)
 
-本手册严格对应你的三个魔搭（ModelScope）免费实例资源，确保 **不浪费 1 分钟 GPU 配额、不写爆免费工作盘、网页断开不中断训练**。
+本手册对应你的三个魔搭（ModelScope）免费实例，目标：**把 96h53m 的 AMD 192G 和 26h22m 的 NVIDIA 24G 配额变成 13 组真实消融实验 + 1 套线上压测数据**，同时 0 浪费、不爆盘、不掉线。
 
 ---
 
 ## 0. 先看全局：三个魔搭免费实例的「零浪费调度图」
 
 ```text
-[本地 / 魔搭 CPU 8C32G]                 [魔搭 AMD 192G (ROCm 7.2)]              [魔搭 NVIDIA 24G (CUDA)]
-长期有效，0 GPU 消耗                    96h53m（只做重训练，目标 20~30h）         26h22m（只做评测+压测，目标 3~5h）
-     │                                        │                                        │
-     ├─ 跑 10 项本地单测                      ├─ 00_env_check.sh 自检                ├─ 评测全部 checkpoint
-     ├─ 生成 SFT/DPO/GRPO/Test 全量数据       ├─ SMOKE_TEST=1 跑 5 步冒烟             ├─ 导出 AWQ-INT4 量化模型
-     └─ 数据落盘 /mnt/workspace ─────────────►├─ Exp 1a/1b: LoRA & Full-SFT           ├─ vLLM 并发 QPS/TTFT 压测
-                                              ├─ Exp 2: Full-DPO                      ├─ 画消融/帕累托图 + LaTeX 表
-                                              └─ Exp 3a/3b: GRPO 消融 + 4D-RLVR主实验 └─ 结果写回 GitHub README
-                                                   │
-                                                   └─ 每训完一个 → push_to_modelscope.py 备份到你的 fanyib 主页
+[魔搭 CPU 8C32G (或本地)]                 [魔搭 AMD 192G (ROCm 7.2) 96h53m]              [魔搭 NVIDIA 24G (CUDA) 26h22m]
+长期有效 / 0 GPU 消耗                      Tier 1 (~22h, 核心必跑)                       自动发现全部 ckpt 评测
+  ├─ 00_env_check.sh 自检                  Tier 2 (~21h, 审稿人消融/误差条)                AWQ-INT4 量化导出
+  ├─ 10 项单测                              Tier 3 (~4h + 可选 32B ~20h)                  vLLM 并发 1/4/8/16/32 压测
+  ├─ 生成 SFT/DPO/GRPO/Test 全量数据        └─ 06_run_rocm_gpu_queue.sh 一键挂机            07_run_cuda24g_queue.sh 一键挂机
+  └─ 落盘 /mnt/workspace 跨实例共享 ──────────────► 消费数据                                     └─ 出表/出图/归因报告 → 回填 README
 ```
 
-> **铁律**：所有云上操作顺序固定为 **先自检 → 再冒烟 5 步 → 再 tmux 挂机正式跑 → 跑完立刻 push 备份并关实例**。
+> **铁律**：所有云上操作顺序固定为 **自检 → 冒烟 5 步 → tmux 挂队列 → 每跑完 push 魔搭备份 → 立刻关实例**。
 
 ---
 
@@ -27,120 +23,130 @@
 
 ```bash
 cd /mnt/workspace
-# 1) 首次拉取仓库（如果 GitHub 直连慢，可换 ghfast.top 镜像）
 git clone https://github.com/yimiller/vlm-docguard-rlvr.git || \
   git clone https://ghfast.top/https://github.com/yimiller/vlm-docguard-rlvr.git
 cd vlm-docguard-rlvr
 
-# 2) 一键环境自检（查看 GPU 型号/显存/盘容量/PyTorch 加速是否正常）
 bash scripts/00_env_check.sh | tee env_check_$(date +%m%d_%H%M).log
-
-# 3) 安装项目（魔搭镜像的 numpy/Pillow/matplotlib 通常已预装）
 pip install -e . --quiet
-
-# 4) 若 GitHub 已有更新，同步代码（不动数据和 outputs）
-git pull --ff-only origin main
 ```
 
-> ⚠️ **验证持久盘是否跨实例共享**：第一次在 CPU 实例执行 `echo ok > /mnt/workspace/persist_test.txt`，切到 AMD 实例后 `cat /mnt/workspace/persist_test.txt`。如果能看到 `ok`，说明数据无需重传；如果看不到，就把 `data/processed/` 打包上传到魔搭数据集仓库，再在 GPU 实例 `modelscope download` 拉回。
+检查 `00_env_check.sh` 输出中的 4 处关键信息：
+1. `rocm-smi` / `nvidia-smi` 认出 192G 或 24G 卡；
+2. `torch.cuda.is_available()` 为 `True`（ROCm 下也为 True）；
+3. `Matmul smoke test: OK`；
+4. `/mnt/workspace` 可写 + 剩余容量。
+
+> **验证跨实例共享**：CPU 实例 `echo ok > /mnt/workspace/persist_test.txt`，切到 AMD 实例后 `cat /mnt/workspace/persist_test.txt` 看到 `ok` 即证明数据无需重传。若看不到，把 `data/processed/` 打包上传魔搭数据集仓库后再在 GPU 实例下载。
 
 ---
 
-## 1. 阶段一：魔搭「CPU 环境（8核 32GB，长期有效）」—— 构造全量数据（0 GPU 消耗）
+## 1. 阶段一：CPU 免费实例造数据（0 GPU 配额，约 10~20 分钟）
 
-> **消耗 GPU 额度：0 分钟**
+```bash
+cd /mnt/workspace/vlm-docguard-rlvr
+bash scripts/01_prepare_data_cpu.sh
+```
 
-1. 启动你的 **CPU 免费实例**，打开 Terminal，进入持久化目录 `/mnt/workspace`，先按第 `0.1` 节完成仓库拉取与 `00_env_check.sh`。
-2. 一键跑完单元测试 + 构建全量数据集（含自动拉取 `CORD-v2` 真实小票并注入水印/篡改证据框 + 多场景 ID/OOD 测试集）：
-   ```bash
-   cd /mnt/workspace/vlm-docguard-rlvr
-   bash scripts/01_prepare_data_cpu.sh
-   ```
-   魔搭实例默认有学术加速和国内 PyPI 镜像；如果 `pip install -e .` 慢，先执行 `pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple`。
-3. 确认 `/mnt/workspace/vlm-docguard-rlvr/data/processed/` 下生成了 `sft_train.jsonl`、`dpo_train.jsonl`、`grpo_train.jsonl`、`test_eval.jsonl` 以及 `images/` 图片目录。
-   然后在 CPU 实例建一个标记文件验证跨实例共享：`echo ok > /mnt/workspace/persist_test.txt`，切到 AMD 实例后 `cat /mnt/workspace/persist_test.txt` 能读到 `ok` 即证明 `/mnt/workspace` 跨实例共享，数据无需重传。
-4. 关闭 CPU 实例。
+产物在 `data/processed/`：
+- `sft_train.jsonl` / `sft_val.jsonl`（3k / 200）
+- `dpo_train.jsonl`（hard-negative 偏好对 2k）+ `dpo_train_random.jsonl`（随机负样本消融对照）
+- `grpo_train.jsonl` / `grpo_val.jsonl`（1.8k / 100）
+- `test_eval.jsonl`（400 条，40% OOD + 真实 CORD-v2 小票）
+- `images/` 图片目录
 
----
-
-## 2. 阶段二：启动魔搭「AMD GPU 环境（192G 显存，ROCm 7.2）」—— 全参数训练
-
-> **预计消耗额度：约 20 ~ 32 小时（你剩余 96 小时 53 分，极其充裕）**
-
-1. 启动 **AMD GPU 192G 实例**，先 `bash scripts/00_env_check.sh` 确认 PyTorch 调用 HIP 成功、显存识别约 192GB、`/mnt/workspace/persist_test.txt` 存在。
-   然后安装依赖并登录 SwanLab 记录真实曲线：
-   ```bash
-   cd /mnt/workspace/vlm-docguard-rlvr
-   pip install -e .
-   pip install "ms-swift>=3.3.0" swanlab -U
-   # 魔搭学术加速会自动从 ModelScope 拉取 Qwen/Qwen2.5-VL-7B-Instruct (~16GB)
-   swanlab login   # 填入你的 SwanLab API Key，保留公开训练曲线链接贴到简历/README！
-   ```
-   > 若 `ms-swift` 安装时遇到依赖冲突，优先用魔搭官方镜像自带的 torch/transformers，并加 `--no-deps` 只补装 `ms-swift` 本体，再按报错补缺失的纯 Python 依赖。
-2. **先跑 3 分钟冒烟测试（5 个 step）**，确认 ROCm `sdpa` 注意力、192G 显存占用与 4D Reward 插件完全正常：
-   ```bash
-   SMOKE_TEST=1 MODE=full bash scripts/02_train_sft_rocm192g.sh
-   SMOKE_TEST=1 ABLATION=full_4d bash scripts/04_train_grpo_rocm192g.sh
-   rm -rf outputs/smoke_*
-   ```
-3. **开启 `tmux` 后台防断连运行正式实验**（每训完一个模型，立刻用 `push_to_modelscope.py` 内网秒传到你的魔搭账号 `fanyib` 下备份，防本地磁盘满）：
-   ```bash
-   tmux new -s docguard
-   export MODELSCOPE_API_TOKEN="你的魔搭SDK_Token"
-
-   # Exp 1a: LoRA-SFT 对比基线 (~1.5h)
-   MODE=lora bash scripts/02_train_sft_rocm192g.sh
-
-   # Exp 1b: 7B 全参数 SFT 冷启动 (~2.5h)
-   MODE=full bash scripts/02_train_sft_rocm192g.sh
-   SFT_BEST="$(ls -td outputs/sft_full/v*/checkpoint-* | head -n 1)"
-   python scripts/push_to_modelscope.py --checkpoint-dir "${SFT_BEST}" --repo-id fanyib/Qwen2.5-VL-7B-DocGuard-SFT --private
-
-   # Exp 2: 7B 全参数 DPO (~2.5h)
-   SFT_CKPT="${SFT_BEST}" bash scripts/03_train_dpo_rocm192g.sh
-   DPO_BEST="$(ls -td outputs/dpo_full/v*/checkpoint-* | head -n 1)"
-   python scripts/push_to_modelscope.py --checkpoint-dir "${DPO_BEST}" --repo-id fanyib/Qwen2.5-VL-7B-DocGuard-DPO --private
-
-   # Exp 3a (消融实验：去掉 Smooth-GIoU 视觉定位奖励, ~6h)
-   SFT_CKPT="${SFT_BEST}" ABLATION=no_giou bash scripts/04_train_grpo_rocm192g.sh
-   GRPO_NOGIOU_BEST="$(ls -td outputs/grpo_no_giou/v*/checkpoint-* | head -n 1)"
-   python scripts/push_to_modelscope.py --checkpoint-dir "${GRPO_NOGIOU_BEST}" --repo-id fanyib/Qwen2.5-VL-7B-DocGuard-GRPO-NoGIoU --private --delete-local
-
-   # Exp 3b (主实验：完整 4D-RLVR 全参数 GRPO, ~6h)
-   SFT_CKPT="${SFT_BEST}" ABLATION=full_4d bash scripts/04_train_grpo_rocm192g.sh
-   GRPO_BEST="$(ls -td outputs/grpo_full_4d/v*/checkpoint-* | head -n 1)"
-   python scripts/push_to_modelscope.py --checkpoint-dir "${GRPO_BEST}" --repo-id fanyib/Qwen2.5-VL-7B-DocGuard-RLVR
-   ```
-4. **训练全部完成后，立刻回到魔搭控制台点击「关闭」停止 AMD 192G 实例！**
+跑完 `du -sh data/processed`，然后关闭 CPU 实例。
 
 ---
 
-## 3. 阶段三：启动魔搭「NVIDIA GPU 环境（24G CUDA）」—— 评测、AWQ量化与 `vLLM` 压测
+## 2. 阶段二：AMD 192G (ROCm 7.2) 榨干 96 小时——三层队列挂机
 
-> **预计消耗额度：约 3 ~ 5 小时（你剩余 26 小时 22 分）**
+### 2.1 环境与 5 步冒烟（先 10 分钟，确认能跑再挂机）
 
-1. 启动 **NVIDIA 24G CUDA 实例**，进入 `/mnt/workspace/vlm-docguard-rlvr`：
+```bash
+cd /mnt/workspace/vlm-docguard-rlvr
+pip install "ms-swift>=3.3.0" swanlab -U
+swanlab login
+export MODELSCOPE_API_TOKEN="你的魔搭SDK Token"   # 用于每个实验自动备份+清盘
+
+# 冒烟：确认 ROCm SDPA、显存余量、4D Reward 插件输出正常
+SMOKE_TEST=1 MODE=full bash scripts/02_train_sft_rocm192g.sh
+SMOKE_TEST=1 ABLATION=full_4d bash scripts/04_train_grpo_rocm192g.sh
+rm -rf outputs/smoke_*
+```
+
+**若 DPO 或 GRPO 冒烟 OOM**：
+- DPO：`BATCH=2 GRAD_ACC=16`；
+- GRPO：`USE_VLLM=false BATCH=4 GRAD_ACC=8`（单卡 192G 用 PyTorch 原生批量生成）。
+
+### 2.2 正式挂机：三层队列按优先级吃满 96h
+
+```bash
+tmux new -s docguard
+
+# Tier 1 核心 6 组（~22h）：LoRA-SFT / Full-SFT / DPO-HardNeg / GRPO-noGIoU / GRPO-noLen / GRPO-4D
+TIER=1 bash scripts/06_run_rocm_gpu_queue.sh
+
+# Tier 2 深度 3 组（~21h）：DPO-RandomNeg 对照 / GRPO G=16 / GRPO seed=123 误差条
+TIER=2 bash scripts/06_run_rocm_gpu_queue.sh
+
+# Tier 3 容量与路由（~4h，或加 ENABLE_32B=1 再 +20h）：3B Full-SFT+GRPO / 32B LoRA-SFT+GRPO
+TIER=3 ENABLE_32B=0 bash scripts/06_run_rocm_gpu_queue.sh
+```
+
+队列脚本已内置：
+- **断点续跑**：每个实验成功后写 `.done` 标记，重复执行自动跳过；
+- **耗时记录**：`outputs/rocm_queue_times.log` 记录每组真实耗时；
+- **自动备份清盘**：每跑完一组自动把最新 checkpoint 通过魔搭内网上传到 `fanyib/Qwen2.5-VL-7B-DocGuard-*` 私有库，成功后删除本地 `v*/` 权重，只保留 `.done`；
+- **配额保护**：如果某组意外 OOM/报错，队列会记录 `!!! FAILED` 并停下，避免继续烧卡时；修复后重跑同一条命令即可从失败点续跑。
+
+**时间预算**：Tier 1 (22h) + Tier 2 (21h) + Tier 3 (4h) ≈ **47h**，相对 96h 配额留出约 **49h 缓冲**（够你调试 OOM、改超参、补跑失败实验、或开启 32B LoRA 多跑 20h）。这就是“榨干”但不浪费的正确姿势。
+
+**全部跑完，立刻在魔搭控制台点「关闭」AMD 实例。**
+
+---
+
+## 3. 阶段三：NVIDIA 24G (CUDA) 榨干 26 小时——自动评测 + 量化 + 并发压测
+
+1. 启动 **NVIDIA 24G CUDA 实例**，进入 `/mnt/workspace/vlm-docguard-rlvr`（若切实例后本地权重已被清盘，只剩 `.done`，用 `modelscope download` 把需要评测的 checkpoint 拉回来，或直接挂载魔搭仓库目录）。
+2. 一键队列（自动发现全部已存在 ckpt → 评测 → AWQ 导出 → vLLM 并发 1/4/8/16/32 压测 → 重画帕累托图）：
    ```bash
-   CKPT_LORA_SFT=outputs/sft_lora_merged \
-   CKPT_FULL_SFT="$(ls -td outputs/sft_full/v*/checkpoint-* | head -n 1)" \
-   CKPT_FULL_DPO="$(ls -td outputs/dpo_full/v*/checkpoint-* | head -n 1)" \
-   CKPT_GRPO_NOGIOU="fanyib/Qwen2.5-VL-7B-DocGuard-GRPO-NoGIoU" \
-   CKPT_FULL_GRPO="$(ls -td outputs/grpo_full_4d/v*/checkpoint-* | head -n 1)" \
-   RUN_AWQ_EXPORT=1 \
-   bash scripts/05_eval_and_vllm_cuda24g.sh
+   bash scripts/07_run_cuda24g_queue.sh
+   # 可选：加 RUN_BF16_SWEEP=1 再测一组 BF16 并发基线对比
+   RUN_BF16_SWEEP=1 bash scripts/07_run_cuda24g_queue.sh
    ```
-2. 拉起 `vLLM` 服务测出真实线上并发 QPS 与首字延迟 TTFT：
-   ```bash
-   # 终端 1：启动 AWQ-INT4 量化后模型（24G 显存轻松高并发）
-   vllm serve outputs/grpo_full_awq_int4 --served-model-name docguard-7b-awq --max-model-len 4096 --port 8000
+3. 产物：
+   - `outputs/eval_summary.json` + `outputs/results_table.md`（Markdown + LaTeX 三线表）
+   - `assets/ablation_results.png` / `.pdf`（双栏消融 + 抗幻觉帕累托图）
+   - `outputs/autopsy_*.md`（每个模型的 Bad-Case 根因归因报告）
+   - `outputs/vllm_bench_awq_c*.json`（并发 1/4/8/16/32 的 QPS、P50/P95 TTFT、TPOT）
+4. 把真实数字、SwanLab 公开链接、ModelScope 权重链接填回 `README.md` 并 `git push`。
+5. **关闭 NVIDIA 24G 实例！**
 
-   # 终端 2：执行 8 并发流式压测
-   python -m docguard.eval.benchmark_vllm \
-     --base-url http://127.0.0.1:8000/v1 \
-     --model docguard-7b-awq \
-     --dataset data/processed/test_eval.jsonl \
-     --concurrency 8 \
-     --report-json outputs/vllm_bench_awq.json
-   ```
-3. 将自动生成的真实指标表 `outputs/results_table.md`、帕累托对比图 `assets/ablation_results.png`、Bad Case 归因报告 `outputs/autopsy_*.md` 和你的 **SwanLab 公开实验面板链接 + ModelScope 开源模型链接** 填回 `README.md`，`git push` 上线！
-4. **记得关闭 NVIDIA 24G 实例！**
+---
+
+## 4. 13 组实验速查表（写进简历/技术报告直接用）
+
+| Tier | 实验 | 配置 | 验证的论点 |
+| :---: | :--- | :--- | :--- |
+| 0 | Base | Qwen2.5-VL-7B-Instruct | 基线格式合规率、OCR F1、幻觉框率 |
+| 1 | Exp 1a | 7B LoRA-SFT | 低秩微调在细粒度 OCR + 坐标定位上的上限 |
+| 1 | Exp 1b | 7B Full-SFT | 全参放开 Merger+LLM 相比 LoRA 的跨模态增益 |
+| 1 | Exp 2a | 7B Full-DPO (HardNeg) | 硬负样本离线偏好对齐上限 |
+| 1 | Exp 3a | 7B GRPO 去 Smooth-GIoU | 无空间定位奖励时无依据幻觉显著上升 |
+| 1 | Exp 3b | 7B GRPO 去 Length-Reg | 无长度/复读正则会思考坍缩或复读刷分 |
+| 1 | Exp 3c | **7B Full-GRPO 4D-RLVR** | **主实验：F1、IoU@0.5、幻觉率 Pareto 最优** |
+| 2 | Exp 2b | 7B DPO RandomNeg | 证明结构化硬负样本比随机负样本强 |
+| 2 | Exp 3d | 7B GRPO G=16 | 组大小对组内方差与收敛的影响 |
+| 2 | Exp 3e | 7B GRPO seed=123 | 多种子稳定性/误差条 |
+| 3 | Exp 1c/3f | 3B Full-SFT+GRPO | 小模型高吞吐初筛 vs 7B 兜底路由成本曲线 |
+| 3 | Exp 1d/3g | 32B LoRA-SFT+GRPO（可选） | 3B→7B→32B 容量 Scaling 曲线 |
+| 3 | Exp 4 | 7B AWQ-INT4 + vLLM | 24G 线上 QPS/TTFT/TPOT 与 BF16 精度保留率 |
+
+---
+
+## 5. 配额与数据安全提醒
+
+- GitHub PAT 发过聊天框的请立即吊销；魔搭 Token 只放环境变量，别提交进仓库；
+- 每次跑完大实验立刻 `push_to_modelscope.py` 备份再清本地盘，防止免费工作盘写满导致训练中断；
+- 96h AMD 配额不要一次排满 96h：留 30~50h 给 OOM 重跑和调参，才是真正的“榨干”而不是“烧干”。

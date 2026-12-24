@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Step 4: Run on ModelScope AMD MI300X (192GB HBM3, ROCm 7.2) Free Instance
-# Exp 3: Full-Parameter Online GRPO with 4D Multimodal Verifiable Rewards (RLVR)
+# Exp 3: Online GRPO with 4D Multimodal Verifiable Rewards (RLVR)
 #
-# Supports 3 built-in ablation configurations via ABLATION env var:
-#   ABLATION=full_4d   -> 0.20 Format + 0.40 Field-F1 + 0.30 BBox-GIoU + 0.10 Length (Main)
-#   ABLATION=no_giou   -> 0.20 Format + 0.70 Field-F1 + 0.00 BBox-GIoU + 0.10 Length (Ablation 1)
-#   ABLATION=no_length -> 0.20 Format + 0.45 Field-F1 + 0.35 BBox-GIoU + 0.00 Length (Ablation 2)
+# ABLATION options:
+#   full_4d   -> 0.20 Format + 0.40 Field-F1 + 0.30 BBox-GIoU + 0.10 Length (Main)
+#   no_giou   -> 0.20 Format + 0.70 Field-F1 + 0.00 BBox-GIoU + 0.10 Length
+#   no_length -> 0.20 Format + 0.45 Field-F1 + 0.35 BBox-GIoU + 0.00 Length
 #
-# Usage:
-#   SMOKE_TEST=1 ABLATION=full_4d bash scripts/04_train_grpo_rocm192g.sh
-#   ABLATION=full_4d bash scripts/04_train_grpo_rocm192g.sh
+# Env overrides:
+#   SFT_CKPT / RUN_TAG / TUNER (full|lora) / G (num_generations) / SEED
+#   LR / KL_BETA / TEMPERATURE / EPOCHS / BATCH / GRAD_ACC
+#   USE_VLLM (auto|true|false) / SMOKE_TEST=1
 # ==============================================================================
 set -euo pipefail
 
@@ -23,8 +24,19 @@ fi
 SFT_CKPT="${SFT_CKPT:-Qwen/Qwen2.5-VL-7B-Instruct}"
 
 ABLATION="${ABLATION:-full_4d}"
+RUN_TAG="${RUN_TAG:-}"
+TUNER="${TUNER:-full}"
 REPORT_TO="${REPORT_TO:-swanlab}"
 SMOKE_TEST="${SMOKE_TEST:-0}"
+SEED="${SEED:-42}"
+EPOCHS="${EPOCHS:-1}"
+G="${G:-8}"
+BATCH="${BATCH:-8}"
+GRAD_ACC="${GRAD_ACC:-4}"
+LR="${LR:-1e-6}"
+KL_BETA="${KL_BETA:-0.005}"
+TEMPERATURE="${TEMPERATURE:-0.9}"
+OUT_ROOT="${OUT_ROOT:-outputs}"
 
 case "${ABLATION}" in
   full_4d)
@@ -42,7 +54,7 @@ case "${ABLATION}" in
     ;;
 esac
 
-# Auto-detect whether ROCm vLLM is installed & healthy; fallback cleanly to PyTorch SDPA generation
+# Auto-detect whether ROCm vLLM is installed; fallback cleanly to PyTorch SDPA generation
 USE_VLLM="${USE_VLLM:-auto}"
 VLLM_ARGS=()
 if [[ "${USE_VLLM}" == "auto" ]]; then
@@ -59,18 +71,36 @@ else
   VLLM_ARGS=(--use_vllm false)
 fi
 
-OUT_DIR="outputs/grpo_${ABLATION}"
+if [[ "${TUNER}" == "lora" ]]; then
+  TUNER_ARGS=(
+    --tuner_type lora
+    --lora_rank 32
+    --lora_alpha 64
+    --target_modules all-linear
+  )
+else
+  TUNER_ARGS=(--tuner_type full)
+fi
+
+SUFFIX="${ABLATION}"
+if [[ -n "${RUN_TAG}" ]]; then
+  SUFFIX="${ABLATION}_${RUN_TAG}"
+fi
+OUT_DIR="${OUT_ROOT}/grpo_${SUFFIX}"
 EXTRA_ARGS=()
 if [[ "${SMOKE_TEST}" == "1" ]]; then
   EXTRA_ARGS+=(--max_steps 5 --save_steps 5 --eval_steps 5)
-  OUT_DIR="outputs/smoke_grpo_${ABLATION}"
+  OUT_DIR="${OUT_ROOT}/smoke_grpo_${SUFFIX}"
+elif [[ -f "${OUT_DIR}/.done" ]]; then
+  echo "[Skip] ${OUT_DIR} already finished (.done marker exists)."
+  exit 0
 fi
 
 export USE_SWIFT_V5=0
 export MAX_PIXELS="${MAX_PIXELS:-602112}"
 export HIP_VISIBLE_DEVICES="${HIP_VISIBLE_DEVICES:-0}"
 
-echo "[DocGuard GRPO] Launching ABLATION=${ABLATION} (weights: ${REWARD_WEIGHTS[*]}) from ${SFT_CKPT}"
+echo "[DocGuard GRPO] ABLATION=${ABLATION} TUNER=${TUNER} G=${G} SEED=${SEED} (weights: ${REWARD_WEIGHTS[*]}) -> ${OUT_DIR}"
 swift rlhf \
   --rlhf_type grpo \
   --model "${SFT_CKPT}" \
@@ -79,20 +109,20 @@ swift rlhf \
   --reward_weights "${REWARD_WEIGHTS[@]}" \
   --dataset data/processed/grpo_train.jsonl \
   --val_dataset data/processed/grpo_val.jsonl \
-  --tuner_type full \
+  "${TUNER_ARGS[@]}" \
   --freeze_vit true \
   --freeze_aligner false \
   --torch_dtype bfloat16 \
   --attn_impl sdpa \
-  --num_generations 8 \
+  --num_generations "${G}" \
   --max_completion_length 768 \
-  --temperature 0.9 \
-  --beta 0.005 \
+  --temperature "${TEMPERATURE}" \
+  --beta "${KL_BETA}" \
   --max_grad_norm 0.5 \
-  --num_train_epochs 1 \
-  --per_device_train_batch_size 8 \
-  --gradient_accumulation_steps 4 \
-  --learning_rate 1e-6 \
+  --num_train_epochs "${EPOCHS}" \
+  --per_device_train_batch_size "${BATCH}" \
+  --gradient_accumulation_steps "${GRAD_ACC}" \
+  --learning_rate "${LR}" \
   --warmup_ratio 0.03 \
   --gradient_checkpointing true \
   --dataloader_num_workers 4 \
@@ -102,7 +132,16 @@ swift rlhf \
   --save_steps 50 \
   --save_total_limit 1 \
   --save_only_model true \
+  --seed "${SEED}" \
   --output_dir "${OUT_DIR}" \
   --report_to "${REPORT_TO}" \
   "${VLLM_ARGS[@]}" \
   "${EXTRA_ARGS[@]}"
+
+if [[ "${SMOKE_TEST}" == "0" ]]; then
+  if [[ "${TUNER}" == "lora" ]]; then
+    LATEST_CKPT="$(ls -td "${OUT_DIR}"/v*/checkpoint-* | head -n 1)"
+    swift export --adapters "${LATEST_CKPT}" --merge_lora true --output_dir "${OUT_DIR}_merged"
+  fi
+  touch "${OUT_DIR}/.done"
+fi
