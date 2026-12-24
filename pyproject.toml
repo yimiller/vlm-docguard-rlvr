@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vlm-docguard-rlvr"
+version = "0.1.0"
+description = "Grounded Visual Document Compliance & Structured Reasoning via VLM Post-Training (SFT vs. DPO vs. GRPO/RLVR)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+  {name = "Yibo Fan", email = "823962971@qq.com"}
+]
+dependencies = [
+  "numpy>=1.24.0",
+  "Pillow>=10.0.0",
+  "matplotlib>=3.7.0",
+]
+
+[project.optional-dependencies]
+train = [
+  "ms-swift>=3.3.0",
+  "modelscope>=1.20.0",
+  "datasets>=2.19.0",
+  "swanlab>=0.5.0",
+]
+serve = [
+  "vllm>=0.7.2",
+  "aiohttp>=3.9.0",
+]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

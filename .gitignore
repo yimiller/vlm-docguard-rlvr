@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+.venv/
+venv/
+
+# Training & Dataset Artifacts (keep repo lightweight; push weights to ModelScope)
+data/processed/
+data/raw/
+outputs/
+checkpoints/
+swanlog/
+wandb/
+*.safetensors
+*.bin
+*.pt
+
+# Keep sample preview & benchmark figures tracked
+!assets/
+!assets/*.png
+!assets/*.pdf

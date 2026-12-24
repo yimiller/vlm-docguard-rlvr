@@ -1,0 +1,7 @@
+# Core lightweight dependencies (runs locally & on CPU instances)
+numpy>=1.24.0
+Pillow>=10.0.0
+matplotlib>=3.7.0
+
+# Optional cloud training / serving packages (pre-installed or install on ModelScope GPU):
+# pip install "ms-swift>=3.3.0" swanlab datasets modelscope aiohttp
