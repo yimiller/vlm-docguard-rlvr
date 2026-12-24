@@ -22,7 +22,8 @@ python -m docguard.data.build_datasets \
   --grpo-train "${GRPO_TRAIN:-1800}" \
   --val-size "${VAL_SIZE:-200}" \
   --test-size "${TEST_SIZE:-400}" \
-  --cord-real-samples "${CORD_REAL:-600}" \
+  --cord-real-samples "${CORD_REAL:-0}" \
+  --workers "${WORKERS:-0}" \
   --seed 42
 
 echo "[Done] Dataset ready under ${PROJECT_ROOT}/data/processed"

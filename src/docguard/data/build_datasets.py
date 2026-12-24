@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
@@ -84,25 +85,34 @@ def build_all_splits(
     test_size: int = 400,
     cord_real_samples: int = 0,
     seed: int = 42,
+    workers: int = 0,
 ) -> Dict[str, int]:
     """Generate images and export SFT, DPO, GRPO, and Test JSONL manifests."""
     img_root = output_dir / "images"
+    if workers <= 0:
+        workers = 1 if os.name == "nt" else min(8, os.cpu_count() or 1)
 
-    # 1. Optional real CORD-v2 receipts with verifiable compliance overlays
+    # 1. Optional real CORD-v2 receipts with verifiable compliance overlays (fails fast offline)
     real_pool: List[DocSample] = []
     if cord_real_samples > 0:
         real_pool = try_adapt_public_cord_receipts(img_root / "cord_real", cord_real_samples, seed=seed)
 
     # 2. Procedural multi-scenario splits (strictly disjoint seeds so zero train/test leakage!)
-    sft_samples = generate_procedural_samples(img_root / "sft", sft_train, seed=seed + 101, ood_ratio=0.05, prefix="sft")
-    dpo_samples = generate_procedural_samples(img_root / "dpo", dpo_train, seed=seed + 202, ood_ratio=0.10, prefix="dpo")
-    grpo_samples = generate_procedural_samples(
-        img_root / "grpo", grpo_train, seed=seed + 303, ood_ratio=0.15, prefix="grpo"
+    sft_samples = generate_procedural_samples(
+        img_root / "sft", sft_train, seed=seed + 101, ood_ratio=0.05, prefix="sft", workers=workers
     )
-    val_samples = generate_procedural_samples(img_root / "val", val_size, seed=seed + 404, ood_ratio=0.20, prefix="val")
+    dpo_samples = generate_procedural_samples(
+        img_root / "dpo", dpo_train, seed=seed + 202, ood_ratio=0.10, prefix="dpo", workers=workers
+    )
+    grpo_samples = generate_procedural_samples(
+        img_root / "grpo", grpo_train, seed=seed + 303, ood_ratio=0.15, prefix="grpo", workers=workers
+    )
+    val_samples = generate_procedural_samples(
+        img_root / "val", val_size, seed=seed + 404, ood_ratio=0.20, prefix="val", workers=workers
+    )
     # Test set deliberately includes 40% OOD layouts (dark poster themes, shifted watermarks, blur/noise)
     test_samples = generate_procedural_samples(
-        img_root / "test", test_size, seed=seed + 505, ood_ratio=0.40, prefix="test"
+        img_root / "test", test_size, seed=seed + 505, ood_ratio=0.40, prefix="test", workers=workers
     )
 
     if real_pool:
@@ -153,8 +163,9 @@ def main() -> None:
     parser.add_argument("--grpo-train", type=int, default=1800)
     parser.add_argument("--val-size", type=int, default=200)
     parser.add_argument("--test-size", type=int, default=400)
-    parser.add_argument("--cord-real-samples", type=int, default=600)
+    parser.add_argument("--cord-real-samples", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--workers", type=int, default=0, help="Parallel image rendering workers (0=auto)")
     args = parser.parse_args()
 
     stats = build_all_splits(
@@ -166,6 +177,7 @@ def main() -> None:
         test_size=args.test_size,
         cord_real_samples=args.cord_real_samples,
         seed=args.seed,
+        workers=args.workers,
     )
     print("[DocGuard] Dataset build complete:", json.dumps(stats, indent=2))
 

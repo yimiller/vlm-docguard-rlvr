@@ -13,8 +13,12 @@ Supports two complementary data sources:
 from __future__ import annotations
 
 import json
+import os
 import random
+import socket
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -88,8 +92,9 @@ _LAB_TESTS = [
 ]
 
 
+@lru_cache(maxsize=32)
 def _load_font(size: int) -> ImageFont.ImageFont:
-    """Load a crisp TrueType font across Windows / Linux (Ubuntu ModelScope), falling back safely."""
+    """Load and cache a crisp TrueType font across Windows / Linux (Ubuntu ModelScope)."""
     candidates = [
         "arial.ttf",
         "calibri.ttf",
@@ -493,14 +498,31 @@ def try_adapt_public_cord_receipts(
     """
     if max_samples <= 0:
         return []
+
+    # Fast reachability probe: on ModelScope containers huggingface.co is often blocked.
+    # Without this probe, `datasets.load_dataset` burns minutes retrying HTTP HEAD requests.
+    try:
+        with socket.create_connection(("huggingface.co", 443), timeout=2.0):
+            pass
+    except OSError:
+        print(
+            "[CORD] huggingface.co unreachable (timeout 2s) -> skipping real CORD-v2 download; "
+            "using fast procedural multi-layout data instead.",
+            flush=True,
+        )
+        return []
+
+    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     try:
         from datasets import load_dataset  # type: ignore
     except ImportError:
+        print("[CORD] `datasets` not installed -> skipping real CORD-v2.", flush=True)
         return []
 
     try:
         ds = load_dataset("naver-clova-ix/cord-v2", split="train", streaming=True)
-    except Exception:
+    except Exception as exc:
+        print(f"[CORD] Failed to load CORD-v2 ({type(exc).__name__}) -> using procedural data.", flush=True)
         return []
 
     rng = random.Random(seed)
@@ -574,22 +596,51 @@ def try_adapt_public_cord_receipts(
     return samples
 
 
+def _render_one(task: Tuple[int, str, str, int, bool]) -> DocSample:
+    """Worker entrypoint: render one sample from deterministic (kind, id, dir, seed, ood)."""
+    kind_idx, sid, out_dir_str, child_seed, is_ood = task
+    rng = random.Random(child_seed)
+    renderers = (render_merchant_ad, render_retail_receipt, render_medical_lab_report)
+    return renderers[kind_idx](sid, Path(out_dir_str), rng, ood=is_ood)
+
+
 def generate_procedural_samples(
     out_dir: Path,
     num_samples: int,
     seed: int = 42,
     ood_ratio: float = 0.0,
     prefix: str = "doc",
+    workers: Optional[int] = None,
 ) -> List[DocSample]:
-    """Generate balanced multi-scenario samples across ads, receipts, and lab reports."""
+    """Generate balanced multi-scenario samples across ads, receipts, and lab reports.
+
+    Parallelized with `ProcessPoolExecutor` so 7,000+ PIL images finish in ~1-3 minutes
+    on an 8-core CPU instance instead of 20-40 minutes sequentially.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
-    renderers = (render_merchant_ad, render_retail_receipt, render_medical_lab_report)
+
+    if workers is None or workers <= 0:
+        workers = 1 if os.name == "nt" else min(8, os.cpu_count() or 1)
+    workers = max(1, min(int(workers), max(1, num_samples)))
+
+    tasks: List[Tuple[int, str, str, int, bool]] = []
+    for i in range(num_samples):
+        is_ood = rng.random() < ood_ratio
+        child_seed = rng.randint(0, 2**31 - 1)
+        tasks.append((i % 3, f"{prefix}_{i:05d}", str(out_dir), child_seed, is_ood))
 
     samples: List[DocSample] = []
-    for i in range(num_samples):
-        fn = renderers[i % len(renderers)]
-        is_ood = rng.random() < ood_ratio
-        sid = f"{prefix}_{i:05d}"
-        samples.append(fn(sid, out_dir, rng, ood=is_ood))
+    step = 500 if num_samples >= 500 else max(1, num_samples // 5)
+    if workers > 1 and num_samples >= 200:
+        with ProcessPoolExecutor(max_workers=workers) as ex:
+            for idx, sample in enumerate(ex.map(_render_one, tasks, chunksize=16), 1):
+                samples.append(sample)
+                if num_samples >= 50 and (idx % step == 0 or idx == num_samples):
+                    print(f"[Data] {prefix}: generated {idx}/{num_samples} images ({workers} workers)", flush=True)
+    else:
+        for idx, task in enumerate(tasks, 1):
+            samples.append(_render_one(task))
+            if num_samples >= 50 and (idx % step == 0 or idx == num_samples):
+                print(f"[Data] {prefix}: generated {idx}/{num_samples} images (1 worker)", flush=True)
     return samples
