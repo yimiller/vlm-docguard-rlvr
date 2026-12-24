@@ -39,6 +39,7 @@ GRAD_ACC="${GRAD_ACC:-4}"
 LR="${LR:-1e-6}"
 KL_BETA="${KL_BETA:-0.005}"
 TEMPERATURE="${TEMPERATURE:-0.9}"
+MAX_COMPLETION_LENGTH="${MAX_COMPLETION_LENGTH:-768}"
 GRAD_CKPT="${GRAD_CKPT:-true}"
 DL_WORKERS="${DL_WORKERS:-8}"
 OUT_ROOT="${OUT_ROOT:-outputs}"
@@ -125,7 +126,7 @@ swift rlhf \
   --torch_dtype bfloat16 \
   --attn_impl sdpa \
   --num_generations "${G}" \
-  --max_completion_length 768 \
+  --max_completion_length "${MAX_COMPLETION_LENGTH}" \
   --temperature "${TEMPERATURE}" \
   --beta "${KL_BETA}" \
   --max_grad_norm 0.5 \
