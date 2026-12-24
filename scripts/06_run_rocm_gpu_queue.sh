@@ -40,16 +40,17 @@ push_and_clean() {
     log_time "[Warn] No checkpoint found under ${out_dir}, skip push."
     return 0
   fi
-  if [[ -n "${MODELSCOPE_API_TOKEN:-}" ]]; then
+  local push_token="${MODELSCOPE_PUSH_TOKEN:-${MODELSCOPE_API_TOKEN:-}}"
+  if [[ -n "${push_token}" ]]; then
     log_time "[Push] ${ckpt} -> ${repo_id}"
-    if python scripts/push_to_modelscope.py --checkpoint-dir "${ckpt}" --repo-id "${repo_id}" --private; then
+    if python scripts/push_to_modelscope.py --checkpoint-dir "${ckpt}" --repo-id "${repo_id}" --token "${push_token}" --private; then
       log_time "[Cleanup] Removing heavy local weights under ${out_dir}/v*"
       rm -rf "${out_dir}"/v*
     else
       log_time "[Warn] ModelScope push failed; keeping local ckpt at ${ckpt}"
     fi
   else
-    log_time "[Info] MODELSCOPE_API_TOKEN not set; skipping push/cleanup for ${ckpt}"
+    log_time "[Info] MODELSCOPE_PUSH_TOKEN/MODELSCOPE_API_TOKEN not set; skipping push/cleanup for ${ckpt}"
   fi
 }
 
