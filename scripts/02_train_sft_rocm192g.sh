@@ -28,6 +28,10 @@ GRAD_ACC="${GRAD_ACC:-4}"
 GRAD_CKPT="${GRAD_CKPT:-true}"
 DL_WORKERS="${DL_WORKERS:-8}"
 OUT_ROOT="${OUT_ROOT:-outputs}"
+RESUME_FROM="${RESUME_FROM:-}"
+RESUME_ONLY_MODEL="${RESUME_ONLY_MODEL:-true}"
+SAVE_STEPS="${SAVE_STEPS:-25}"
+SAVE_ONLY_MODEL="${SAVE_ONLY_MODEL:-true}"
 
 export USE_SWIFT_V5=0
 export MAX_PIXELS="${MAX_PIXELS}"
@@ -47,6 +51,13 @@ if [[ "${SMOKE_TEST}" == "1" ]]; then
 elif [[ -f "${OUT_DIR}/.done" ]]; then
   echo "[Skip] ${OUT_DIR} already finished (.done marker exists)."
   exit 0
+fi
+
+if [[ -n "${RESUME_FROM}" ]]; then
+  EXTRA_ARGS+=(--resume_from_checkpoint "${RESUME_FROM}")
+  if [[ "${RESUME_ONLY_MODEL}" == "true" ]]; then
+    EXTRA_ARGS+=(--resume_only_model true)
+  fi
 fi
 
 if [[ "${MODE}" == "lora" ]]; then
@@ -86,9 +97,9 @@ swift sft \
   --dataloader_num_workers "${DL_WORKERS}" \
   --logging_steps 5 \
   --eval_steps 100 \
-  --save_steps 100 \
+  --save_steps "${SAVE_STEPS}" \
   --save_total_limit 1 \
-  --save_only_model true \
+  --save_only_model "${SAVE_ONLY_MODEL}" \
   --seed "${SEED}" \
   --output_dir "${OUT_DIR}" \
   --report_to "${REPORT_TO}" \

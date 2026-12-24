@@ -36,6 +36,10 @@ BETA="${BETA:-0.1}"
 GRAD_CKPT="${GRAD_CKPT:-true}"
 DL_WORKERS="${DL_WORKERS:-8}"
 OUT_ROOT="${OUT_ROOT:-outputs}"
+RESUME_FROM="${RESUME_FROM:-}"
+RESUME_ONLY_MODEL="${RESUME_ONLY_MODEL:-true}"
+SAVE_STEPS="${SAVE_STEPS:-25}"
+SAVE_ONLY_MODEL="${SAVE_ONLY_MODEL:-true}"
 
 SUFFIX="${TUNER}"
 if [[ -n "${RUN_TAG}" ]]; then
@@ -50,6 +54,13 @@ if [[ "${SMOKE_TEST}" == "1" ]]; then
 elif [[ -f "${OUT_DIR}/.done" ]]; then
   echo "[Skip] ${OUT_DIR} already finished (.done marker exists)."
   exit 0
+fi
+
+if [[ -n "${RESUME_FROM}" ]]; then
+  EXTRA_ARGS+=(--resume_from_checkpoint "${RESUME_FROM}")
+  if [[ "${RESUME_ONLY_MODEL}" == "true" ]]; then
+    EXTRA_ARGS+=(--resume_only_model true)
+  fi
 fi
 
 if [[ "${TUNER}" == "lora" ]]; then
@@ -90,9 +101,9 @@ swift rlhf \
   --dataloader_num_workers "${DL_WORKERS}" \
   --logging_steps 5 \
   --eval_steps 50 \
-  --save_steps 50 \
+  --save_steps "${SAVE_STEPS}" \
   --save_total_limit 1 \
-  --save_only_model true \
+  --save_only_model "${SAVE_ONLY_MODEL}" \
   --seed "${SEED}" \
   --output_dir "${OUT_DIR}" \
   --report_to "${REPORT_TO}" \
